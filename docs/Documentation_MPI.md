@@ -1,73 +1,73 @@
-# Analyse et documentation MPI — `cluster-prime`
+# Analyse et documentation MPI : `cluster-prime`
 Projet SAE S5 - Cluster Raspberry Pi (Groupe 3 - INFI3)
 
-Dans le cadre de la SAE, nos enseignants nous ont transmis un projet de référence en Python (`cluster-prime`, issu du tutoriel *MagPi #87*) afin de tester le fonctionnement de MPI sur notre ferme de 5 Raspberry Pi 5. L'objectif ici n'est pas seulement de lancer le script, mais de comprendre comment il répartit le travail entre les nœuds, comment il gère la mémoire et les communications, et quelles sont ses limites concrètes en termes de performance.
+Pour cette SAE, les enseignants nous ont passé un petit projet Python de référence (`cluster-prime`, tiré du tutoriel *MagPi #87*) afin de tester MPI sur nos 5 Raspberry Pi 5. Le but n'est pas juste de lancer le script, mais de comprendre comment il répartit les calculs entre les nœuds, comment il gère la mémoire et le réseau, et où se situent ses limites.
 
-Le dossier contient deux scripts très proches : **`prime.py`**, qui se concentre uniquement sur la recherche de nombres premiers jusqu'à une borne donnée, et **`prime-blinkt.py`**, qui ajoute l'affichage en temps réel des nombres testés sur un bandeau LED *Pimoroni Blinkt!*.
+On y trouve deux scripts presque identiques : `prime.py`, qui fait uniquement le calcul des nombres premiers jusqu'à une borne donnée, et `prime-blinkt.py`, qui ajoute l'affichage en direct sur un bandeau LED *Pimoroni Blinkt!*.
 
 
 ## 1. Point d'entrée et logique globale
 
-Le programme se lance en ligne de commande en passant la limite supérieure de recherche (`end_number`, appelée $N$) via `sys.argv[1]`. Il n'y a aucune interface ni fichier de configuration : chaque processus démarre directement sur ce paramètre et cherche les nombres premiers par divisions successives (*trial division*) dans l'intervalle $[1, N[$.
+Le script se lance en ligne de commande avec la borne supérieure de recherche (`end_number`, notée $N$) passée via `sys.argv[1]`. Pas d'interface ni de fichier de config : chaque processus lit directement ce paramètre et cherche les nombres premiers par divisions successives dans l'intervalle $[1, N[$.
 
-Un point notable dès la lecture est que l'algorithme est volontairement naïf. Pour savoir si un nombre est premier, la boucle interne teste la divisibilité par absolument tous les entiers compris entre `2` et `candidate_number - 1`. À la fin de l'exécution, seul le processus de rang `0` (le maître) affiche le bilan : la borne demandée, le nombre de processus mobilisés, le temps total écoulé et la quantité de nombres premiers trouvés.
+On voit tout de suite que l'algorithme est volontairement basique. Pour tester un nombre, la boucle interne essaie de le diviser par tous les entiers de `2` jusqu'à `candidate_number - 1`. Une fois le travail terminé, seul le processus de rang `0` (le maître) affiche le bilan : la borne demandée, le nombre de processus utilisés, le temps total et le nombre de nombres premiers trouvés.
 
 
 ## 2. Structure du code et rôles des processus
 
-Le code est entièrement procédural et repose sur un modèle **SPMD** (*Single Program, Multiple Data*) : exactement le même script est exécuté en parallèle sur tous les cœurs alloués, et c'est l'identifiant unique de chaque processus (`my_rank = comm.Get_rank()`) qui détermine ce qu'il a à faire.
+Le script est purement procédural et suit un modèle SPMD (*Single Program, Multiple Data*) : tout le monde exécute exactement le même fichier en parallèle, et c'est l'identifiant unique du processus (`my_rank = comm.Get_rank()`) qui dicte sa part de travail.
 
-En pratique, on retrouve deux rôles :
-- **Tous les processus** (de `0` à `cluster_size - 1`) font du calcul sur leur propre portion de nombres.
-- **Le processus `0`** joue en plus le rôle de coordinateur à la toute fin : une fois les calculs terminés, il récupère les listes de ses voisins, les fusionne, les trie et mesure la durée totale de l'opération.
+Concrètement :
+- Tous les processus (de `0` à `cluster_size - 1`) calculent sur leur propre série de nombres.
+- Le processus `0` récupère en plus les listes de tous les autres à la fin, les fusionne, les trie et mesure le temps total.
 
-Dans la variante `prime-blinkt.py`, une fonction `set_blinkt(val)` vient s'ajouter pour traduire chaque chiffre du nombre en cours en une couleur sur les LED du Raspberry Pi.
+Sur `prime-blinkt.py`, la fonction `set_blinkt(val)` convertit simplement chaque chiffre du nombre testé en une couleur sur les LED du Raspberry Pi.
 
 
 ## 3. Stratégie de parallélisation et répartition de la charge
 
-Le choix le plus intéressant de ce code se trouve dans la manière dont il découpe l'intervalle de recherche. Plutôt que de couper `[1, N]` en gros blocs contigus (ce qui serait catastrophique pour l'équilibrage : le dernier nœud hériterait de tous les plus grands nombres, beaucoup plus longs à tester que les petits), le script utilise une **distribution cyclique entrelacée** sur les nombres impairs :
+Ce qui est bien pensé dans ce script, c'est la façon dont il découpe le travail. S'il avait coupé `[1, N]` en gros blocs qui se suivent, le dernier nœud aurait récupéré tous les plus grands nombres (beaucoup plus longs à tester) pendant que le premier aurait fini très tôt. À la place, il utilise une distribution cyclique entrelacée sur les nombres impairs :
 
 ```python
 start_number = (my_rank * 2) + 1
 for candidate_number in range(start_number, end_number, cluster_size * 2):
 ```
 
-Concrètement, avec 4 processus (`cluster_size = 4`), le pas vaut `8`. Le rang 0 teste `1, 9, 17, 25…`, le rang 1 teste `3, 11, 19, 27…`, le rang 2 teste `5, 13, 21, 29…` et le rang 3 teste `7, 15, 23, 31…`. Cette astuce très simple permet de mélanger des petits et des grands nombres sur chaque cœur, de sorte que tout le monde finisse à peu près au même moment sans avoir besoin d'un répartiteur dynamique complexe.
+Avec 4 processus (`cluster_size = 4`), le pas est de `8`. Le rang 0 teste `1, 9, 17, 25…`, le rang 1 teste `3, 11, 19, 27…`, le rang 2 teste `5, 13, 21, 29…` et le rang 3 teste `7, 15, 23, 31…`. Ça mélange naturellement petits et grands nombres sur chaque cœur, donc tout le monde termine à peu près en même temps sans avoir besoin de répartiteur dynamique.
 
-On est donc sur une **granularité grossière** : chaque processus exécute l'intégralité de sa boucle de manière autonome, du début à la fin, sans jamais interrompre son calcul pour demander du travail ou échanger des résultats intermédiaires.
+On est sur une granularité grossière : chaque processus déroule toute sa boucle dans son coin du début à la fin, sans jamais s'arrêter pour échanger avec les autres.
 
 
 ## 4. Mémoire distribuée et communications
 
-Parce que nous sommes en MPI (mémoire distribuée) et non en multithreading Java (mémoire partagée), chaque processus travaille dans son propre espace mémoire avec sa propre liste locale `primes = []`. Cette isolation supprime totalement les problèmes classiques de programmation concurrente : aucune variable n'est partagée pendant la boucle, il n'y a donc ni risque de *race condition*, ni besoin de verrous (`Lock` ou `AtomicInteger`) qui ralentiraient les cœurs.
+Comme on est en MPI (mémoire distribuée) et pas en threads Java (mémoire partagée), chaque processus garde sa propre liste locale `primes = []`. Aucune variable n'est partagée pendant la boucle : pas de risque de *race condition*, pas besoin de verrous (`Lock` ou `AtomicInteger`) qui viendraient ralentir le calcul.
 
-Toute la communication réseau est regroupée en une seule instruction tout à la fin du script :
+Toute la communication réseau tient en une seule ligne à la toute fin :
 
 ```python
 results = comm.gather(primes, root=0)
 ```
 
-Cet appel collectif est bloquant et sert en même temps de synchronisation. Le processus `0` attend proprement que chaque nœud ait terminé sa boucle et transmis sa liste avant de calculer la durée totale et d'afficher le résultat. On évite ainsi toute attente active (comme une boucle `while` vide) qui gaspillerait du temps processeur.
+Cet appel est bloquant et synchronise tout le monde : le processus `0` attend proprement que chaque nœud ait fini et renvoyé sa liste avant de stopper le chrono et d'afficher le résultat. Pas de boucle d'attente active qui fait tourner le CPU pour rien.
 
----
 
 ## 5. Analyse critique : performances, bugs et scalabilité
 
-À l'usage sur notre cluster, la principale force de `prime.py` est son très faible surcoût de communication. Puisqu'il n'y a qu'un seul `gather` final pour des millions de divisions locales, le temps passé sur le réseau Ethernet entre les Raspberry Pi 5 est quasi négligeable dès que `N` est un peu élevé. On obtient donc une bonne **scalabilité forte** : à `N` fixe, doubler le nombre de cœurs divise presque le temps de calcul par deux. À l'inverse, si `N` est trop petit, le temps nécessaire à OpenMPI pour démarrer les processus finit par prendre plus de temps que le calcul lui-même.
+Le gros point fort de `prime.py`, c'est qu'il ne sature pas le réseau. Avec un seul `gather` final pour des millions de divisions locales, le temps de transfert Ethernet entre les Raspberry Pi 5 est négligeable dès que `N` est assez grand. La scalabilité forte est donc bonne : à `N` fixe, doubler le nombre de cœurs divise presque le temps par deux. En revanche, si `N` est trop petit, le temps de démarrage d'OpenMPI finit par dépasser la durée du calcul.
 
-En revanche, côté **scalabilité faible** (si on augmente `N` en même temps que le nombre de cœurs), le comportement est moins bon à cause de l'algorithme lui-même. Comme la boucle interne va jusqu'à `candidate_number - 1` au lieu de s'arrêter à $\sqrt{\text{candidate\_number}}$, le temps de test augmente linéairement avec la valeur testée : doubler `N` quadruple donc environ la charge totale de travail.
+Sur la scalabilité faible (quand on augmente `N` en même temps que le nombre de cœurs), ça se dégrade plus vite à cause de l'algorithme : comme la boucle interne va jusqu'à `candidate_number - 1` au lieu de s'arrêter à $\sqrt{\text{candidate\_number}}$, doubler `N` multiplie environ la charge totale par quatre.
 
-L'analyse du code met aussi en évidence plusieurs défauts concrets qu'il faut garder en tête lors des tests :
-- **Un léger bug mathématique sur `1` et `2` :** comme la boucle commence à `1` et que `range(2, 1)` est vide, le programme considère à tort que `1` est premier. À l'inverse, comme on saute tous les nombres pairs pour gagner du temps, `2` n'est jamais testé et est donc absent des résultats. (Pour `N` donné, le total numérique est parfois faux d'une unité ou identique par pure compensation entre l'ajout de `1` et l'oubli de `2`.)
-- **L'impact des LED dans `prime-blinkt.py` :** appeler `set_blinkt()` à chaque itération oblige le processeur à faire des accès matériels GPIO extrêmement lents. Cette version est sympa pour montrer visuellement que les nœuds travaillent en parallèle, mais elle est totalement inutilisable pour mesurer les performances réelles du cluster.
-- **Une gestion d'erreur absente :** si le script est lancé sans argument, Python s'arrête brutalement sur une `IndexError` au niveau de `sys.argv[1]`.
+En relisant le code, on repère aussi quelques défauts à garder en tête :
+- **Bug mathématique sur `1` et `2` :** la boucle démarre à `1`, et comme `range(2, 1)` est vide, le script ajoute `1` comme s'il était premier. À l'inverse, comme on saute les nombres pairs, `2` n'est jamais testé et manque à l'appel.
+- **Lenteur des LED dans `prime-blinkt.py` :** appeler `set_blinkt()` à chaque tour fait des accès GPIO très lents. C'est pratique pour montrer visuellement que les cartes tournent en parallèle, mais à éviter totalement pour des tests de performance.
+- **Pas de vérification d'argument :** si on oublie de passer `N` au lancement, le script plante directement sur une `IndexError` (`sys.argv[1]`).
 
-Pour améliorer ce code sans changer sa philosophie, il suffirait de borner la boucle interne à `int(math.sqrt(candidate_number)) + 1` (ce qui divise les temps d'exécution de manière spectaculaire), de démarrer les tests à `3` en ajoutant `2` manuellement côté maître, et d'utiliser exclusivement `prime.py` pour nos benchmarks.
+Pour corriger et accélérer le code sans le compliquer, il suffirait de stopper la boucle interne à `int(math.sqrt(candidate_number)) + 1`, de commencer les tests à `3` en rajoutant `2` côté rang 0, et de ne lancer que `prime.py` pour nos mesures.
+
 
 ## 6. Lancement sur notre cluster via SLURM
 
-Pour intégrer `prime.py` dans notre plateforme (et donc le lancer proprement sans se connecter à la main sur chaque nœud), le serveur Flask génère un script `sbatch` dédié dans `/home/groupe3/scripts/`. Voici un exemple pour un calcul jusqu'à `50 000` réparti sur 2 Raspberry Pi 5 (soit 8 cœurs au total) :
+Pour l'intégrer dans notre plateforme sans que les chercheurs aient à se connecter en SSH, le serveur Flask génère un script `sbatch` dans `/home/groupe3/scripts/`. Voici ce que ça donne pour `N = 50 000` sur 2 Raspberry Pi 5 (8 cœurs au total) :
 
 ```bash
 #!/bin/bash
@@ -81,4 +81,4 @@ Pour intégrer `prime.py` dans notre plateforme (et donc le lancer proprement sa
 mpirun -np 8 python3 /home/groupe3/scripts/prime.py 50000
 ```
 
-Une fois l'exécution terminée, le site web récupère simplement le contenu de `mpi_prime.out` pour l'afficher au chercheur, ainsi que d'éventuelles erreurs dans `mpi_prime.err`.
+Une fois le job terminé, le site récupère `mpi_prime.out` pour afficher le résultat, et `mpi_prime.err` s'il y a eu un problème.
