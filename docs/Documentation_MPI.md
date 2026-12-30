@@ -55,7 +55,7 @@ Cet appel est bloquant et synchronise tout le monde : le processus `0` attend pr
 
 Le gros point fort de `prime.py`, c'est qu'il ne sature pas le réseau. Avec un seul `gather` final pour des millions de divisions locales, le temps de transfert Ethernet entre les Raspberry Pi 5 est négligeable dès que `N` est assez grand. La scalabilité forte est donc bonne : à `N` fixe, doubler le nombre de cœurs divise presque le temps par deux. En revanche, si `N` est trop petit, le temps de démarrage d'OpenMPI finit par dépasser la durée du calcul.
 
-Sur la scalabilité faible (quand on augmente `N` en même temps que le nombre de cœurs), ça se dégrade plus vite à cause de l'algorithme : comme la boucle interne va jusqu'à `candidate_number - 1` au lieu de s'arrêter à $\sqrt{\text{candidate\_number}}$, doubler `N` multiplie environ la charge totale par quatre.
+Sur la scalabilité faible (quand on augmente `N` en même temps que le nombre de cœurs), ça se dégrade plus vite à cause de l'algorithme : comme la boucle interne va jusqu'à `candidate_number - 1` au lieu de s'arrêter à √(`candidate_number`), doubler `N` multiplie environ la charge totale par quatre.
 
 En relisant le code, on repère aussi quelques défauts à garder en tête :
 - **Bug mathématique sur `1` et `2` :** la boucle démarre à `1`, et comme `range(2, 1)` est vide, le script ajoute `1` comme s'il était premier. À l'inverse, comme on saute les nombres pairs, `2` n'est jamais testé et manque à l'appel.
